@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import base64
 from io import BytesIO
 
@@ -21,7 +22,7 @@ import requests
 from PIL import Image
 from huggingface_hub import InferenceClient
 
-MODEL_ID = "google/gemma-4-31B-it:cerebras"
+MODEL_ID = "google/gemma-4-31B-it"
 MAX_SIDE = 896
 
 STYLE_PROMPTS = {
@@ -104,13 +105,25 @@ def image_to_data_url(path: str) -> str:
     return f"data:image/jpeg;base64,{b64}"
 
 
-def chat(client: InferenceClient, content_parts: list, max_tokens: int = 200) -> str:
-    response = client.chat.completions.create(
-        model=MODEL_ID,
-        messages=[{"role": "user", "content": content_parts}],
-        max_tokens=max_tokens,
-    )
-    return response.choices[0].message.content.strip()
+def chat(client: InferenceClient, content_parts: list, max_tokens: int = 200, retries: int = 4) -> str:
+    """Retries on transient errors (like 429 Too Many Requests) with
+    exponential backoff — this is a live demo, a single busy moment on
+    the provider's end shouldn't break the whole run."""
+    last_error = None
+    for attempt in range(retries):
+        try:
+            response = client.chat.completions.create(
+                model=MODEL_ID,
+                messages=[{"role": "user", "content": content_parts}],
+                max_tokens=max_tokens,
+            )
+            return response.choices[0].message.content.strip()
+        except Exception as e:
+            last_error = e
+            if attempt < retries - 1:
+                wait = min(3 * (2 ** attempt), 20)
+                time.sleep(wait)
+    raise last_error
 
 
 def describe_scene(client, frame_paths):
